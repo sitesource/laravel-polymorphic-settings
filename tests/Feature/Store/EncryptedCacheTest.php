@@ -1,8 +1,12 @@
 <?php
 
+use Illuminate\Cache\RedisStore;
+use Illuminate\Contracts\Redis\Factory as RedisFactory;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Redis\Connections\PredisConnection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use SiteSource\PolymorphicSettings\SettingsStore;
 
@@ -75,7 +79,8 @@ it('purges every cached setting, including entries for rows that no longer exist
     $repository->forever('unrelated_key', 'kept');
 
     $this->artisan('polymorphic-settings:purge-cache')
-        ->expectsOutput('Purged the polymorphic settings cache: 2 setting key(s) forgotten, 1 database cache row(s) deleted.')
+        ->expectsOutput('Purged the polymorphic settings cache: 2 setting key(s) forgotten.')
+        ->expectsOutput('Database store: 1 row(s) under the package prefix deleted.')
         ->assertSuccessful();
 
     expect(array_keys(cachedValues()))->toBe([$repository->getStore()->getPrefix().'unrelated_key'])
@@ -90,4 +95,42 @@ it('purges a store it cannot list by forgetting each setting row\'s key', functi
     $this->artisan('polymorphic-settings:purge-cache')->assertSuccessful();
 
     expect(Cache::store('array')->has('polymorphic-settings:*:api_key'))->toBeFalse();
+});
+
+it('purges a file store, whose keys are hashed, by flushing it once', function () {
+    $dir = sys_get_temp_dir().'/ps-file-cache-'.bin2hex(random_bytes(4));
+    config()->set('cache.stores.file', ['driver' => 'file', 'path' => $dir]);
+    config()->set('polymorphic-settings.cache.store', 'file');
+    Cache::store('file')->forever('polymorphic-settings:*:deleted_key', ['value' => 'old-plaintext']);
+
+    $this->artisan('polymorphic-settings:purge-cache')
+        ->expectsOutput('File store: names its files by a hash of the key, so the whole store was flushed.')
+        ->assertSuccessful();
+
+    expect(Cache::store('file')->has('polymorphic-settings:*:deleted_key'))->toBeFalse();
+    File::deleteDirectory($dir);
+});
+
+it('purges a redis store by scanning the package prefix, without the connection or store prefix doubling', function () {
+    $deleted = [];
+    $connection = Mockery::mock(PredisConnection::class);
+    $connection->shouldReceive('getOptions')->andReturn((object) ['prefix' => 'app:']);
+    $connection->shouldReceive('scan')->once()->with('0', ['match' => 'app:cache_polymorphic-settings:*', 'count' => 1000])
+        ->andReturn(['0', ['app:cache_polymorphic-settings:*:deleted_key', 'app:cache_polymorphic-settings:team:7:old']]);
+    $connection->shouldReceive('del')->andReturnUsing(function (string $key) use (&$deleted) {
+        $deleted[] = $key;
+
+        return 1;
+    });
+    $redis = Mockery::mock(RedisFactory::class);
+    $redis->shouldReceive('connection')->andReturn($connection);
+    Cache::extend('fake-redis', fn () => Cache::repository(new RedisStore($redis, 'cache_')));
+    config()->set('cache.stores.fake-redis', ['driver' => 'fake-redis']);
+    config()->set('polymorphic-settings.cache.store', 'fake-redis');
+
+    $this->artisan('polymorphic-settings:purge-cache')
+        ->expectsOutput('Redis store: 2 key(s) under the package prefix forgotten.')
+        ->assertSuccessful();
+
+    expect($deleted)->toBe(['cache_polymorphic-settings:*:deleted_key', 'cache_polymorphic-settings:team:7:old']);
 });

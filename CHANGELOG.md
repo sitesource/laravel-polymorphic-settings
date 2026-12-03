@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - **Encrypted settings were cached in plaintext.** `get()` cached the decrypted value of a setting stored with `encrypted: true`, so the plaintext sat in the cache store (the database `cache` table, files, Redis) for the cache's TTL, or forever when the TTL is null. The cache now holds the setting as stored (an encrypted setting's ciphertext plus its `encrypted` flag) and decrypts on each read. An entry cached by an earlier version is never served; it is ignored and replaced on the next read.
-- **New `php artisan polymorphic-settings:purge-cache`.** Run it once after upgrading. It removes every cached setting, including the plaintext entries earlier versions wrote: it forgets the cache key of every settings row in any store, and on a database store also deletes every key under the package's prefix.
+- **New `php artisan polymorphic-settings:purge-cache`.** Run it once after upgrading. It removes every cached setting, including the plaintext entries earlier versions wrote. It forgets the cache key of every settings row in any store. Then, for entries of rows that no longer exist: a database store deletes every key under the package's prefix, a Redis store scans that prefix (SCAN, never FLUSHDB) and forgets each key, and a file store, whose file names are hashes of the keys, is flushed once. Any other store can't be listed, and the command says so.
 
 ### Workaround for prior versions
 
