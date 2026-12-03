@@ -247,13 +247,12 @@ class SettingsStore
 
     protected function unwrap(Setting $setting): mixed
     {
-        $value = $setting->value;
+        return $this->reveal($setting->value, (bool) $setting->encrypted);
+    }
 
-        if ($setting->encrypted && $value !== null) {
-            return decrypt($value);
-        }
-
-        return $value;
+    protected function reveal(mixed $stored, bool $encrypted): mixed
+    {
+        return $encrypted && $stored !== null ? decrypt($stored) : $stored;
     }
 
     /**
@@ -268,22 +267,28 @@ class SettingsStore
         $cacheKey = $this->cacheKey($rootKey);
         $cached = $this->cacheStore()->get($cacheKey);
 
-        if (is_array($cached) && array_key_exists('value', $cached)) {
-            return $cached;
+        // The cache holds the row as stored, never a decrypted value: an encrypted setting stays ciphertext in the
+        // cache and is decrypted on each read. An entry of any other shape, such as v0.1.3's, which held the decrypted
+        // value, is ignored and replaced.
+        if (is_array($cached) && array_key_exists('stored', $cached) && is_bool($cached['encrypted'] ?? null)) {
+            return ['value' => $this->reveal($cached['stored'], $cached['encrypted'])];
         }
 
-        $result = $this->fetchValue($rootKey);
+        $setting = $this->query()->where('key', $rootKey)->first();
 
-        if ($result !== null) {
-            $ttl = $this->cacheTtl();
-            if ($ttl === null) {
-                $this->cacheStore()->forever($cacheKey, $result);
-            } else {
-                $this->cacheStore()->put($cacheKey, $result, $ttl);
-            }
+        if ($setting === null) {
+            return null;
         }
 
-        return $result;
+        $entry = ['stored' => $setting->value, 'encrypted' => (bool) $setting->encrypted];
+        $ttl = $this->cacheTtl();
+        if ($ttl === null) {
+            $this->cacheStore()->forever($cacheKey, $entry);
+        } else {
+            $this->cacheStore()->put($cacheKey, $entry, $ttl);
+        }
+
+        return ['value' => $this->reveal($entry['stored'], $entry['encrypted'])];
     }
 
     /**
@@ -328,8 +333,17 @@ class SettingsStore
 
     protected function cacheKey(string $rootKey): string
     {
-        $prefix = (string) config('polymorphic-settings.cache.prefix', 'polymorphic-settings');
+        return self::cacheKeyFor($this->scopeKey(), $rootKey);
+    }
 
-        return sprintf('%s:%s:%s', $prefix, $this->scopeKey(), $rootKey);
+    /** The cache key for one setting row, by its scope key and key. */
+    public static function cacheKeyFor(string $scopeKey, string $rootKey): string
+    {
+        return sprintf('%s:%s:%s', self::cachePrefix(), $scopeKey, $rootKey);
+    }
+
+    public static function cachePrefix(): string
+    {
+        return (string) config('polymorphic-settings.cache.prefix', 'polymorphic-settings');
     }
 }
