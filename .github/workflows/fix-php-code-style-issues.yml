@@ -1,28 +1,32 @@
-name: Fix PHP code style issues
+name: PHP code style
 
+# 17tvpauf8e2 (Actions minutes): a check on ready PRs, not a fixer on every
+# push. It fails on a style diff and commits nothing, so it needs no write
+# permission and never starts a second run. Fix locally with vendor/bin/pint.
 on:
-  push:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '**.php'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   php-code-styling:
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
-        with:
-          ref: ${{ github.head_ref }}
 
-      - name: Fix PHP code style issues
+      - name: Check PHP code style
         uses: aglipanci/laravel-pint-action@2.6
-
-      - name: Commit changes
-        uses: stefanzweifel/git-auto-commit-action@v7
         with:
-          commit_message: Fix styling
+          testMode: true
